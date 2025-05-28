@@ -1,42 +1,28 @@
-#include "CLDtrack.hpp"
+#include "GenfitTrack.hpp"
 #include<ranges>
+
+#define CHECK_MAP(m) if (!(m)) std::cerr << #m " is null!\n";
 
 namespace GENFIT {
 
-    CLDtrack::CLDtrack(const edm4hep::Track& track, const dd4hep::rec::SurfaceManager* surfMan)
-        :   _particle_hypothesis(211), 
+    GenfitTrack::GenfitTrack(const extension::Track& track,const dd4hep::rec::DCH_info* dch_info,const dd4hep::DDSegmentation::BitFieldCoder* decoder, const int particle_hypothesis)
+        :   _particle_hypothesis(particle_hypothesis), 
             _posInit(0., 0., 0.), 
             _momInit(0., 0., 0.), 
             genfitTrackRep_(nullptr), 
             genfitTrack_(nullptr), 
             edm4hepTrack_(), 
-            _surfMan(surfMan), 
-            surfaceMap_vertex(nullptr), 
-            surfaceMap_InnerTrackers(nullptr), 
-            surfaceMap_OuterTrackers(nullptr)
+            _dch_info(dch_info),
+            _dc_decoder(decoder)
     {   
 
         checkInitialization();
-
-        if (!_surfMan) {
-            throw std::runtime_error("Error: SurfaceManager is null!");
-        }
-
-        surfaceMap_vertex = surfMan->map("Vertex");
-        surfaceMap_InnerTrackers = surfMan->map("InnerTrackers");
-        surfaceMap_OuterTrackers = surfMan->map("OuterTrackers");
-
         init(track);
     }
 
-    CLDtrack::~CLDtrack() {}
+    GenfitTrack::~GenfitTrack() {}
 
-    void CLDtrack::checkInitialization() {
-
-        if (!gGeoManager) {
-            std::cerr << "Error: TGeoManager is not initialized!" << std::endl;
-            std::exit(EXIT_FAILURE);
-        }
+    void GenfitTrack::checkInitialization() {
 
         if (!genfit::FieldManager::getInstance()->isInitialized()) {
             std::cerr << "Error: FieldManager is not initialized!" << std::endl;
@@ -49,16 +35,30 @@ namespace GENFIT {
         }
     }
 
-    void CLDtrack::init(const edm4hep::Track& track_init) {
+    void GenfitTrack::init(const extension::Track& track_init) {
 
+        // Check if the track is empty
+        if (track_init.getTrackerHits().empty()) {
+            std::cerr << "Error: Track has no hits!" << std::endl;
+            std::exit(EXIT_FAILURE);
+        }
+
+        // Initialize the edm4hepTrack_
+        edm4hepTrack_ = extension::MutableTrack();
+
+
+
+        // Sort the hits by distance from the origin
         std::vector<std::pair<float, int>> hitDistIndices{};
         int index = 0;
 
         auto hits_in_track = track_init.getTrackerHits();
         for (auto hit : hits_in_track) {
+
             const auto pos_siHit = hit.getPosition();
             const auto distance = std::sqrt(pos_siHit.x * pos_siHit.x + pos_siHit.y * pos_siHit.y + pos_siHit.z * pos_siHit.z);
             hitDistIndices.emplace_back(distance, index++);
+
         }
 
         std::ranges::sort(hitDistIndices, {}, &std::pair<float, int>::first);
@@ -68,180 +68,124 @@ namespace GENFIT {
             edm4hepTrack_.addToTrackerHits(hits_in_track[idx]);
         }
 
+        // initialize track
         int index_loopHit = 0;
         TVector3 first_hit(0,0,0);
         TVector3 second_hit(0,0,0);
-        TVector3 last_hit(0,0,0);
-        TVector3 lastButOne_hit(0,0,0);
 
         auto hits_for_genfit = edm4hepTrack_.getTrackerHits();
         for (auto hit : hits_for_genfit) {
             if (index_loopHit == 0) {
-                auto vtx_hit = hit.as<edm4hep::TrackerHitPlane>();
-                auto position = vtx_hit.getPosition();
+     
+                auto position = hit.getPosition();
                 first_hit = TVector3(dd4hep::mm * position.x, dd4hep::mm * position.y, dd4hep::mm * position.z);
             }
             if (index_loopHit == 1) {
-                auto vtx_hit = hit.as<edm4hep::TrackerHitPlane>();
-                auto position = vtx_hit.getPosition();
+
+                auto position = hit.getPosition();
                 second_hit = TVector3(dd4hep::mm * position.x, dd4hep::mm * position.y, dd4hep::mm * position.z);
-            }
-            if (index_loopHit == static_cast<int>(hits_for_genfit.size())-1) {
-                auto vtx_hit = hit.as<edm4hep::TrackerHitPlane>();
-                auto position = vtx_hit.getPosition();
-                last_hit = TVector3(dd4hep::mm * position.x, dd4hep::mm * position.y, dd4hep::mm * position.z);
-            }
-            if (index_loopHit == static_cast<int>(hits_for_genfit.size())-2) {
-                auto vtx_hit = hit.as<edm4hep::TrackerHitPlane>();
-                auto position = vtx_hit.getPosition();
-                lastButOne_hit = TVector3(dd4hep::mm * position.x, dd4hep::mm * position.y, dd4hep::mm * position.z);
             }
             index_loopHit++;
         }
 
         _posInit = first_hit;
         _momInit = (second_hit - first_hit).Unit();
-        _posInit_back = last_hit;
-        _momInit_back = (lastButOne_hit - last_hit).Unit();
-
 
     }
 
-    void CLDtrack::createGenFitTrack() {
+    void GenfitTrack::createGenFitTrack() {
+
+        delete genfitTrackRep_;
+        delete genfitTrack_;
 
         genfitTrackRep_ = new genfit::RKTrackRep(_particle_hypothesis);
-        // genfitTrackRepBack_ = new genfit::RKTrackRep(_particle_hypothesis);
         genfitTrack_ = new genfit::Track(genfitTrackRep_, _posInit, _momInit);
-        
-
+                
         auto hits_for_genfit = edm4hepTrack_.getTrackerHits();
-        int vtx_idx(0);
+
+        int hit_idx(0);
+        int detID(-1);
         for (auto hit : hits_for_genfit)
         {
+            // The idea is that we can use the hit.getType() to identify the subdetector. 
+            // Here is the convention:
+            // 0: Vertex
+            // 1: Drift Chamber
+            // 2: Wrapper Barrel
+            // 3: Wrapper Endcap
+            // 5: Inner Barrel
+            // 6: Outer Barrel
+            // 7: Inner Endcap
+            // 8: Outer Endcap
 
-            auto vtx_hit =  hit.as<edm4hep::TrackerHitPlane>();
-            auto cellID0 = vtx_hit.getCellID();     
-                    
-            int detID(-1);
-            dd4hep::rec::SurfaceMap::const_iterator sI;
-            if (surfaceMap_vertex && (sI = surfaceMap_vertex->find(cellID0)) != surfaceMap_vertex->end()) {
+            
+            auto cellID0 = hit.getCellID();
+            detID = hit.getType();
+            
+            if (hit.isA<edm4hep::TrackerHitPlane>())
+            {
+               
+                auto planar_hit =  hit.as<edm4hep::TrackerHitPlane>();
+                GENFIT::Planar_measurement measurement = GENFIT::Planar_measurement(planar_hit,detID,++hit_idx);
+                genfitTrack_->insertPoint(new genfit::TrackPoint(measurement.getGenFit(), genfitTrack_));
+                
+            }
+            else if (hit.isA<extension::SenseWireHit>()) {
 
-                detID= 0;
-                GENFIT::SI_measurement measurement = GENFIT::SI_measurement(vtx_hit,surfaceMap_vertex,detID,++vtx_idx);
+                auto wire_hit =  hit.as<extension::SenseWireHit>();
+                GENFIT::Wire_measurement measurement = GENFIT::Wire_measurement(wire_hit,_dch_info,_dc_decoder,detID,++hit_idx);
                 genfitTrack_->insertPoint(new genfit::TrackPoint(measurement.getGenFit(), genfitTrack_));
                 
                         
             } 
-            else if (surfaceMap_InnerTrackers && (sI = surfaceMap_InnerTrackers->find(cellID0)) != surfaceMap_InnerTrackers->end()) {
-
-                detID= 1;
-                GENFIT::SI_measurement measurement = GENFIT::SI_measurement(vtx_hit,surfaceMap_InnerTrackers,detID,++vtx_idx);
-                genfitTrack_->insertPoint(new genfit::TrackPoint(measurement.getGenFit(), genfitTrack_));
-            
-            } 
-            else if (surfaceMap_OuterTrackers && (sI = surfaceMap_OuterTrackers->find(cellID0)) != surfaceMap_OuterTrackers->end()) {
-
-                detID= 2;
-                GENFIT::SI_measurement measurement = GENFIT::SI_measurement(vtx_hit,surfaceMap_OuterTrackers,detID,++vtx_idx);
-                genfitTrack_->insertPoint(new genfit::TrackPoint(measurement.getGenFit(), genfitTrack_));
-                        
-            } 
             else {
 
-                std::cerr << "Error: Surface not found for cellID: " << cellID0 << std::endl;
+                std::cerr << "Error: No hits with cellID: " << cellID0 << std::endl;
                 std::exit(EXIT_FAILURE);
              
             }
 
         }
 
-        // genfit::AbsKalmanFitter* genfitFitter_ = new genfit::KalmanFitterRefTrack();
-        // genfitFitter_->processTrack(genfitTrack_);
-        // genfit::MeasuredStateOnPlane fittedState = genfitTrack_->getFittedState(genfitTrack_->getNumPoints()-1);
-        // TVector3 gen_position, gen_momentum;
-        // TMatrixDSym covariancePosMom(6);
-        // fittedState.getPosMomCov(gen_position, gen_momentum, covariancePosMom);
-
-        // gen_momentum[0] = -gen_momentum[0];
-        // gen_momentum[1] = -gen_momentum[1];
-        // gen_momentum[2] = -gen_momentum[2];
-
-        // _posInit_back = gen_position;
-        // _momInit_back = gen_momentum;
-        // backwardGenfitTrack_ = new genfit::Track(genfitTrackRepBack_, _posInit_back, _momInit_back);
-
-        // int vtx_idx_back(0);
-        // for (auto hit : std::views::reverse(hits_for_genfit))
-        // {    
-
-        //     auto vtx_hit =  hit.as<edm4hep::TrackerHitPlane>();
-        //     auto cellID0 = vtx_hit.getCellID();     
-                    
-        //     int detID(-1);
-        //     dd4hep::rec::SurfaceMap::const_iterator sI;
-        //     if (surfaceMap_vertex && (sI = surfaceMap_vertex->find(cellID0)) != surfaceMap_vertex->end()) {
-
-        //         detID= 2;
-        //         CLDtracking::CLD_measurement measurement = CLDtracking::CLD_measurement(vtx_hit,surfaceMap_vertex,detID,++vtx_idx_back);
-        //         backwardGenfitTrack_->insertPoint(new genfit::TrackPoint(measurement.getGenFit(), backwardGenfitTrack_));
-                
-                        
-        //     } 
-        //     else if (surfaceMap_InnerTrackers && (sI = surfaceMap_InnerTrackers->find(cellID0)) != surfaceMap_InnerTrackers->end()) {
-
-        //         detID= 1;
-        //         CLDtracking::CLD_measurement measurement = CLDtracking::CLD_measurement(vtx_hit,surfaceMap_InnerTrackers,detID,++vtx_idx_back);
-        //         backwardGenfitTrack_->insertPoint(new genfit::TrackPoint(measurement.getGenFit(), backwardGenfitTrack_));
-            
-        //     } 
-        //     else if (surfaceMap_OuterTrackers && (sI = surfaceMap_OuterTrackers->find(cellID0)) != surfaceMap_OuterTrackers->end()) {
-
-        //         detID= 0;
-        //         CLDtracking::CLD_measurement measurement = CLDtracking::CLD_measurement(vtx_hit,surfaceMap_OuterTrackers,detID,++vtx_idx_back);
-        //         backwardGenfitTrack_->insertPoint(new genfit::TrackPoint(measurement.getGenFit(), backwardGenfitTrack_));
-                        
-        //     } 
-        //     else {
-
-        //         std::cerr << "Error: Surface not found for cellID: " << cellID0 << std::endl;
-        //         std::exit(EXIT_FAILURE);
-             
-        //     }
-
-        // }
-
-       
-        // _posInit.Print();
-        // _momInit.Print();
-        // _posInit_back.Print();
-        // _momInit_back.Print();
-        // std::cout << "" << std::endl;
-
-
-
-
     }
 
-    bool CLDtrack::fit() {
+    bool GenfitTrack::fit(double Beta_init = 10., double Beta_final=0.1, double Beta_steps=10) {
+
+        for (size_t i = 0; i < edm4hepTrack_.trackStates_size(); ++i) {
+
+            edm4hepTrack_.getTrackStates(i) = edm4hep::TrackState();
+        }
 
         try{
 
-            genfit::AbsKalmanFitter* genfitFitter_ = new genfit::KalmanFitterRefTrack();
-            // genfit::AbsKalmanFitter* genfitFitter_back = new genfit::KalmanFitterRefTrack();
+            // Initialize the genfit fitter
+            genfit::DAF* genfitFitter_ = new genfit::DAF(true, 1e-3,1e-3);
+            genfit::MaterialEffects::getInstance()->setEnergyLossBrems(false);
+            genfit::MaterialEffects::getInstance()->setNoiseBrems(false);
+            genfitFitter_->setAnnealingScheme(Beta_init,Beta_final,Beta_steps);
 
-            genfitTrack_->checkConsistency();
-            // backwardGenfitTrack_->checkConsistency();
-
-            genfit::Track forwardTrack = *genfitTrack_;
+            // genfitFitter_->setDebugLvl(1);
             
+            // Process forward fit
+            genfit::Track forwardTrack = *genfitTrack_;
             genfitFitter_->processTrack(&forwardTrack);
-            // std::cout << "Chi2 forward: " << forwardTrack.getFitStatus()->getChi2() << std::endl;
 
+            genfit::AbsTrackRep* forwardRep = forwardTrack.getTrackRep(0);
+            if (!genfitFitter_->isTrackFitted(&forwardTrack, forwardRep)) {
+                return false;
+            }
+
+            // Process backward fit
             genfit::Track backwardTrack = forwardTrack;
             backwardTrack.reverseTrack();
             genfitFitter_->processTrack(&backwardTrack);
-            // std::cout << "Chi2 backward: " << backwardTrack.getFitStatus()->getChi2() << std::endl;
 
+            genfit::AbsTrackRep* backwardRep = backwardTrack.getTrackRep(0);
+            if (!genfitFitter_->isTrackFitted(&backwardTrack, backwardRep)) {
+                return false;
+            }
+            
+            // Update edm4hep track state
             genfit::MeasuredStateOnPlane fittedState;
             TVector3 gen_position, gen_momentum;
             TMatrixDSym covariancePosMom(6);
@@ -257,10 +201,7 @@ namespace GENFIT {
             double d0;
             double z0;
             double omega;  
-
-            genfit::AbsTrackRep* forwardRep = forwardTrack.getTrackRep(0);
-            genfit::AbsTrackRep* backwardRep = backwardTrack.getTrackRep(0);
-
+            int charge = getHypotesisCharge(_particle_hypothesis);
             if (genfitFitter_->isTrackFitted(&forwardTrack,forwardRep))
             {
 
@@ -280,12 +221,12 @@ namespace GENFIT {
                 d0 = -x0 * sin(phi0) + y0 * cos(phi0);
                 z0 = z0_hit - d0 * tanLambda;
                 omega = a * 2.0 / abs(pt);
-                if (_particle_hypothesis < 0)
+                if (charge < 0)
                 {
-                    omega = -omega; // _particle_hypothesis uses the pdg numbering scheme, so the positive particles have positive number encodings
+                    omega = -omega;
                 }
-
                 
+
 
                 trackStateFirstHit.D0 = d0;
                 trackStateFirstHit.Z0 = z0;
@@ -297,7 +238,6 @@ namespace GENFIT {
                 trackStateFirstHit.referencePoint = edm4hep::Vector3f(gen_position[0]*10., gen_position[1]*10., gen_position[2]*10.);
                 trackStateFirstHit.location = edm4hep::TrackState::AtFirstHit;
 
-                
                 // trackState lastHit
                 fittedState = forwardTrack.getFittedState(forwardTrack.getNumPoints()-1);
                 fittedState.getPosMomCov(gen_position, gen_momentum, covariancePosMom);
@@ -314,9 +254,9 @@ namespace GENFIT {
                 d0 = -x0 * sin(phi0) + y0 * cos(phi0);
                 z0 = z0_hit - d0 * tanLambda;
                 omega = a * 2.0 / abs(pt);
-                if (_particle_hypothesis < 0)
+                if (charge < 0)
                 {
-                    omega = -omega; // _particle_hypothesis uses the pdg numbering scheme, so the positive particles have positive number encodings
+                    omega = -omega;
                 }
 
                 trackStateLastHit.D0 = d0;
@@ -354,9 +294,9 @@ namespace GENFIT {
                     d0 = -x0 * sin(phi0) + y0 * cos(phi0);
                     z0 = z0_hit - d0 * tanLambda;
                     omega = a * 2.0 / abs(pt);
-                    if (_particle_hypothesis < 0)
+                    if (charge < 0)
                     {
-                        omega = -omega; // _particle_hypothesis uses the pdg numbering scheme, so the positive particles have positive number encodings
+                        omega = -omega;
                     }
 
                     trackStateIP.D0 = d0;
@@ -378,11 +318,12 @@ namespace GENFIT {
                 {
                     return false;
                 }
-                
 
                 if (genfitFitter_->isTrackFitted(&forwardTrack,forwardRep))
                 {
                     
+                    // std::cout << forwardTrack.getFitStatus()->getChi2() << std::endl;
+                    // std::cout << forwardTrack.getFitStatus()->getNdf() << std::endl;
                     edm4hepTrack_.setChi2(forwardTrack.getFitStatus()->getChi2());
                     edm4hepTrack_.setNdf(forwardTrack.getFitStatus()->getNdf());
                 }
@@ -407,8 +348,7 @@ namespace GENFIT {
         {
             return false;
         }
-        
-        
-    }
 
+ 
+    }
 }

@@ -1,5 +1,5 @@
-#ifndef CLD_TRACK_H
-#define CLD_TRACK_H
+#ifndef GENFIT_TRACK_H
+#define GENFIT_TRACK_H
 
 // Standard library
 #include <algorithm>
@@ -36,20 +36,19 @@
 #include <MaterialEffects.h>
 #include <PlanarMeasurement.h>
 #include <RKTrackRep.h>
+// #include <GeaneTrackRep.h>
 #include <StateOnPlane.h>
 #include <TGeoMaterialInterface.h>
 #include <Track.h>
 #include <TrackPoint.h>
-#include "SI_measurement.hpp"
+#include "Planar_measurement.hpp"
+#include "Wire_measurement.hpp"
 
 // EDM4hep
-#include "edm4hep/MutableTrack.h"
-#include "edm4hep/ReconstructedParticleCollection.h"
-#include "edm4hep/TrackCollection.h"
-#include "edm4hep/TrackMCParticleLinkCollection.h"
+#include "extension/MutableTrack.h"
+#include "extension/TrackCollection.h"
 #include "edm4hep/TrackerHit3DCollection.h"
 #include "edm4hep/TrackerHitPlaneCollection.h"
-#include "edm4hep/TrackerHitSimTrackerHitLinkCollection.h"
 
 // DD4hep
 #include "DD4hep/Detector.h"
@@ -71,59 +70,43 @@
 #include "podio/ROOTReader.h"
 #include "podio/UserDataCollection.h"
 
-// Define collection types for podio
-using DoubleColl = podio::UserDataCollection<double>;
-using IntColl = podio::UserDataCollection<int>;
-using FloatColl = podio::UserDataCollection<float>;
-
-// Custom project headers
 #include "utils.hpp"
 
 namespace GENFIT {
 
-class CLDtrack {
+class GenfitTrack {
 public:
-    CLDtrack(const edm4hep::Track& track, const dd4hep::rec::SurfaceManager* surfMan);
-    ~CLDtrack();
+    GenfitTrack(const extension::Track& track, const dd4hep::rec::DCH_info* dch_info,const dd4hep::DDSegmentation::BitFieldCoder* decoder, const int particle_hypothesis);
+    ~GenfitTrack();
 
     void checkInitialization();
-    void init(const edm4hep::Track& track_init);
-    void initPDG(int pdg) { _particle_hypothesis = pdg; }
-    void initPOS(TVector3 pos) { _posInit = pos; }
-    void initMOM(TVector3 mom) { _momInit = mom; }
+    void init(const extension::Track& track_init);
 
     void createGenFitTrack();
-    bool fit(); 
+    bool fit(double Beta_init, double Beta_final, double Beta_steps);
 
     genfit::Track* getTrack_genfit() { return genfitTrack_; }
     genfit::AbsTrackRep* getRep_genfit() { return genfitTrackRep_; }
-    edm4hep::MutableTrack& getTrack_edm4hep() { return edm4hepTrack_; }
+    extension::MutableTrack& getTrack_edm4hep() { return edm4hepTrack_; }
 
 private:
 
-    int _particle_hypothesis = 211;
+    int _particle_hypothesis;
     TVector3 _posInit{0., 0., 0.};
     TVector3 _momInit{0., 0., 0.};
-
-    TVector3 _posInit_back{0., 0., 0.};
-    TVector3 _momInit_back{0., 0., 0.};
 
     genfit::AbsTrackRep* genfitTrackRep_;    
     genfit::AbsTrackRep* genfitTrackRepBack_;    
 
     genfit::Track* genfitTrack_;
     genfit::Track* backwardGenfitTrack_;
-    // genfit::AbsKalmanFitter* genfitFitter_;    
     
-    edm4hep::MutableTrack edm4hepTrack_;  
+    extension::MutableTrack edm4hepTrack_;  
 
-    const dd4hep::rec::SurfaceManager* _surfMan;
-    const dd4hep::rec::SurfaceMap* surfaceMap_vertex;
-    const dd4hep::rec::SurfaceMap* surfaceMap_InnerTrackers;
-    const dd4hep::rec::SurfaceMap* surfaceMap_OuterTrackers;
-
+    const dd4hep::rec::DCH_info* _dch_info;
+    const dd4hep::DDSegmentation::BitFieldCoder* _dc_decoder;
 };
 
-}  // namespace CLDtracking
+}  // namespace GENFIT
 
-#endif // GENFIT
+#endif // GENFIT_TRACK_H
