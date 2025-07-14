@@ -13,7 +13,7 @@ from k4FWCore.parseArgs import parser
 
 
 ################## Parser
-parser.add_argument("--inputFile", default="ddsim_output_edm4hep.root", help="InputFile")
+parser.add_argument("--inputFile", default="testSimulation.root", help="InputFile")
 parser.add_argument("--outputFile", default="output_digi.root", help="OutputFile")
 args = parser.parse_args()
 
