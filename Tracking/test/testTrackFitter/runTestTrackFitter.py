@@ -10,7 +10,7 @@ from Configurables import EventDataSvc
 from k4FWCore.parseArgs import parser
 
 parser.add_argument("--inputFile", default="output_tracks.root", help="InputFile")
-parser.add_argument("--outputFile", default="testFitter.root", help="OutputFile")
+parser.add_argument("--outputFile", default="testFitter_final.root", help="OutputFile")
 parser.add_argument("--Beta_init", default=100, help="OutputFile")
 parser.add_argument("--Beta_final", default=0.1, help="OutputFile")
 parser.add_argument("--Beta_steps", default=10, help="OutputFile")

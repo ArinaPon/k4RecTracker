@@ -17,7 +17,7 @@ public:
 private:
   Gaudi::Property<std::string> m_mcInput{this, "mcFile", "", "Input MC ROOT file"};
   Gaudi::Property<std::string> m_fitInput{this, "fitFile", "", "Input fitter ROOT file"};
-  Gaudi::Property<std::string> m_outputFile{this, "outputFile", "validation_raw.root",
+  Gaudi::Property<std::string> m_outputFile{this, "outputFile", "validation_raw_1k_energy_range.root",
                                             "Output validation ROOT file"};
 
   // ROOT handles
